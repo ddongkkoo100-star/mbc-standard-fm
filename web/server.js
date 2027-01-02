@@ -223,7 +223,8 @@ function getKstNow() {
       const y = shifted.getUTCFullYear();
       const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
       const dd = String(shifted.getUTCDate()).padStart(2, '0');
-      return { compact: `${y}${m}${dd}`, slashed: `${y}/${m}/${dd}` };
+      // SBS schedule paths use non-padded month/day (e.g. 2027/1/2); padded paths return 403
+      return { compact: `${y}${m}${dd}`, slashed: `${y}/${Number(m)}/${Number(dd)}` };
     },
   };
 }

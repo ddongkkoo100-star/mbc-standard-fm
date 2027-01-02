@@ -43,7 +43,8 @@ object MbcRadioRepository {
     private val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     private val yyyymmddFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd")
     private val isoDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
-    private val sbsDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd")
+    // SBS schedule paths use non-padded month/day (e.g. 2027/1/2); padded paths return 403
+    private val sbsDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/M/d")
 
     @Volatile
     private var mbcScheduleCache: Map<String, List<ProgramInfo>> = emptyMap()

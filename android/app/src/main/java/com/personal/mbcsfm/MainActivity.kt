@@ -192,7 +192,11 @@ class MainActivity : ComponentActivity() {
             return
         }
         val status = RadioStateHolder.uiState.value.playbackStatus
-        if (controller.isPlaying || status == PlaybackStatus.PLAYING || status == PlaybackStatus.BUFFERING) {
+        if (controller.isPlaying ||
+            status == PlaybackStatus.PLAYING ||
+            status == PlaybackStatus.BUFFERING ||
+            status == PlaybackStatus.CONNECTING
+        ) {
             controller.pause()
         } else {
             controller.sendCustomCommand(

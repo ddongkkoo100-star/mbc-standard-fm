@@ -87,6 +87,9 @@
   let hlsInstance = null;
   let lastPausedAt = 0;
   let retryCount = 0;
+  let retryTimer = null;
+  let wantsPlayback = false; // user intent: false as soon as playback is paused or has failed
+  const MAX_AUTO_RETRIES = 5;
   let currentProxyUrl = '';
   let triedProxyFallback = false;
   let pollTimer = null;
@@ -375,111 +378,139 @@
     }
   }
 
+  // Silences and unloads the current stream so a stale source can never keep playing or be resumed
+  function releaseStream() {
+    destroyHls();
+    els.audio.pause();
+    els.audio.removeAttribute('src');
+    els.audio.load();
+  }
+
+  function cancelRetry() {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  }
+
+  function failPlayback(message) {
+    cancelRetry();
+    retryCount = 0;
+    wantsPlayback = false;
+    setStatus('ERROR', message);
+    releaseStream();
+  }
+
+  function retryOrFail(message) {
+    if (retryCount >= MAX_AUTO_RETRIES) {
+      failPlayback(message);
+      return;
+    }
+    retryCount += 1;
+    setStatus('CONNECTING');
+    cancelRetry();
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      playFreshLive(false);
+    }, retryCount * 1500);
+  }
+
+  function startAudio(token) {
+    els.audio.play().catch((err) => {
+      if (token !== activeStreamRequestToken || !wantsPlayback) return;
+      if (err?.name === 'NotAllowedError') {
+        failPlayback('재생 버튼을 한 번 더 눌러 시작해 주세요.');
+      }
+      // Load/decode failures also fire the audio 'error' event, which drives fallback and retries
+    });
+  }
+
   async function playFreshLive(resetRetries = true) {
     if (!activeStation) return;
     if (resetRetries) retryCount = 0;
 
+    cancelRetry();
+    wantsPlayback = true;
     const myToken = ++activeStreamRequestToken;
     const station = activeStation;
     setStatus('CONNECTING');
+    releaseStream();
 
+    let data;
     try {
       const res = await fetch(`/api/stream?id=${encodeURIComponent(station.id)}`, {
         cache: 'no-store',
       });
-      const data = await res.json();
-      if (myToken !== activeStreamRequestToken) return;
+      data = await res.json();
       if (!res.ok || !data.streamUrl) {
         throw new Error(data.error || '스트림 주소를 불러오지 못했습니다.');
       }
-
-      destroyHls();
-      const audio = els.audio;
-      audio.pause();
-      currentProxyUrl = data.proxyUrl || '';
-      triedProxyFallback = false;
-
-      if (canPlayNativeHls()) {
-        // Native HLS on iOS Safari / macOS Safari — try direct URL first, auto-fallback to proxy if token is IP-bound
-        audio.src = data.streamUrl;
-        audio.load();
-        await audio.play();
-      } else if (window.Hls && window.Hls.isSupported()) {
-        // Desktop Chrome/Firefox/Edge via hls.js using same-origin HLS proxy to avoid CORS failures
-        const hls = new window.Hls({
-          lowLatencyMode: false,
-          backBufferLength: 30,
-          maxBufferLength: 20,
-        });
-        hlsInstance = hls;
-        hls.loadSource(data.proxyUrl);
-        hls.attachMedia(audio);
-        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-          if (myToken !== activeStreamRequestToken) return;
-          audio.play().catch(() => {
-            setStatus('PAUSED');
-          });
-        });
-        hls.on(window.Hls.Events.ERROR, (_evt, errData) => {
-          if (myToken !== activeStreamRequestToken) return;
-          if (errData && errData.fatal) {
-            handlePlaybackError();
-          }
-        });
-      } else {
-        audio.src = data.proxyUrl || data.streamUrl;
-        audio.load();
-        await audio.play();
-      }
-
-      refreshMetadata(false);
-    } catch (err) {
-      if (myToken !== activeStreamRequestToken) return;
-      if (canPlayNativeHls() && currentProxyUrl && !triedProxyFallback && err?.name !== 'NotAllowedError') {
-        triedProxyFallback = true;
-        try {
-          els.audio.src = currentProxyUrl;
-          els.audio.load();
-          await els.audio.play();
-          return;
-        } catch {
-          // Fall through to error status
-        }
-      }
-      setStatus(
-        'ERROR',
-        err?.name === 'NotAllowedError'
-          ? '재생 버튼을 한 번 더 눌러 시작해 주세요.'
-          : `${station.fullName} 연결에 실패했습니다. 네트워크를 확인해 주세요.`
-      );
+    } catch {
+      if (myToken !== activeStreamRequestToken || !wantsPlayback) return;
+      retryOrFail(`${station.fullName} 연결에 실패했습니다. 네트워크를 확인해 주세요.`);
+      return;
     }
+    // Ignore if the user paused or switched station while fetching
+    if (myToken !== activeStreamRequestToken || !wantsPlayback) return;
+
+    const audio = els.audio;
+    currentProxyUrl = data.proxyUrl || '';
+    triedProxyFallback = false;
+
+    if (canPlayNativeHls()) {
+      // Native HLS on iOS Safari / macOS Safari — try direct URL first, auto-fallback to proxy if token is IP-bound
+      audio.src = data.streamUrl;
+      audio.load();
+      startAudio(myToken);
+    } else if (window.Hls && window.Hls.isSupported()) {
+      // Desktop Chrome/Firefox/Edge via hls.js using same-origin HLS proxy to avoid CORS failures
+      const hls = new window.Hls({
+        lowLatencyMode: false,
+        backBufferLength: 30,
+        maxBufferLength: 20,
+      });
+      hlsInstance = hls;
+      hls.loadSource(data.proxyUrl);
+      hls.attachMedia(audio);
+      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        if (myToken !== activeStreamRequestToken || !wantsPlayback) return;
+        startAudio(myToken);
+      });
+      hls.on(window.Hls.Events.ERROR, (_evt, errData) => {
+        if (myToken !== activeStreamRequestToken) return;
+        if (errData && errData.fatal) {
+          handlePlaybackError();
+        }
+      });
+    } else {
+      audio.src = data.proxyUrl || data.streamUrl;
+      audio.load();
+      startAudio(myToken);
+    }
+
+    refreshMetadata(false);
   }
 
   function handlePlaybackError() {
-    if (playbackStatus === 'PAUSED' || playbackStatus === 'IDLE') return;
+    if (!wantsPlayback) {
+      // Stream died while paused: drop it so the next play reconnects instead of hanging
+      releaseStream();
+      return;
+    }
     if (canPlayNativeHls() && currentProxyUrl && !triedProxyFallback) {
       triedProxyFallback = true;
       setStatus('CONNECTING');
       els.audio.src = currentProxyUrl;
       els.audio.load();
-      els.audio.play().catch(() => {
-        setStatus('ERROR', '방송 연결이 끊어졌습니다. 재생 버튼을 눌러 다시 연결해 주세요.');
-      });
+      startAudio(activeStreamRequestToken);
       return;
     }
-    if (retryCount < 2) {
-      retryCount += 1;
-      setStatus('CONNECTING');
-      setTimeout(() => {
-        playFreshLive(false);
-      }, retryCount * 1500);
-    } else {
-      retryCount = 0;
-      setStatus('ERROR', '방송 연결이 끊어졌습니다. 재생 버튼을 눌러 다시 연결해 주세요.');
-    }
+    retryOrFail('방송 연결이 끊어졌습니다. 재생 버튼을 눌러 다시 연결해 주세요.');
   }
 
   function pausePlayback() {
+    wantsPlayback = false;
+    cancelRetry();
     lastPausedAt = Date.now();
     els.audio.pause();
     setStatus('PAUSED');
@@ -495,7 +526,10 @@
     if (stalePause || !els.audio.src) {
       playFreshLive(true);
     } else {
-      els.audio.play().catch(() => playFreshLive(true));
+      wantsPlayback = true;
+      els.audio.play().catch(() => {
+        if (wantsPlayback) playFreshLive(true);
+      });
     }
   }
 
@@ -929,6 +963,8 @@
     });
 
     els.audio.addEventListener('playing', () => {
+      if (els.audio.paused) return;
+      wantsPlayback = true; // e.g. iOS resuming by itself after a phone call
       retryCount = 0;
       setStatus('PLAYING');
     });
@@ -937,6 +973,7 @@
     });
     els.audio.addEventListener('pause', () => {
       if (playbackStatus !== 'CONNECTING' && playbackStatus !== 'ERROR') {
+        wantsPlayback = false;
         setStatus('PAUSED');
       }
     });
@@ -944,9 +981,7 @@
       if (!els.audio.paused) handlePlaybackError();
     });
     els.audio.addEventListener('error', () => {
-      if (playbackStatus !== 'IDLE' && playbackStatus !== 'PAUSED') {
-        handlePlaybackError();
-      }
+      if (playbackStatus !== 'IDLE') handlePlaybackError();
     });
 
     els.btnPlayPause.addEventListener('click', togglePlayPause);

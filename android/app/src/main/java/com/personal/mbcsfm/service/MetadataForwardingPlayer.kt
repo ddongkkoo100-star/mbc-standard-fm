@@ -14,7 +14,8 @@ import java.util.concurrent.CopyOnWriteArraySet
 @OptIn(UnstableApi::class)
 class MetadataForwardingPlayer(
     player: Player,
-    private val onRequestFreshLivePlay: () -> Unit
+    private val onRequestFreshLivePlay: () -> Unit,
+    private val onPauseRequested: () -> Unit
 ) : ForwardingPlayer(player) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -68,12 +69,19 @@ class MetadataForwardingPlayer(
         } else {
             lastPausedAtMs = SystemClock.elapsedRealtime()
             super.setPlayWhenReady(false)
+            onPauseRequested()
         }
     }
 
     override fun pause() {
         lastPausedAtMs = SystemClock.elapsedRealtime()
         super.pause()
+        onPauseRequested()
+    }
+
+    override fun stop() {
+        onPauseRequested()
+        super.stop()
     }
 
     fun playDirectly() {

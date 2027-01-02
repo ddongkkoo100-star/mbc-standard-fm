@@ -81,7 +81,8 @@ class RadioPlaybackService : MediaSessionService() {
 
         forwardingPlayer = MetadataForwardingPlayer(
             player = exoPlayer,
-            onRequestFreshLivePlay = { startFreshLivePlayback() }
+            onRequestFreshLivePlay = { startFreshLivePlayback() },
+            onPauseRequested = { cancelPendingPlayback() }
         )
 
         exoPlayer.addListener(playerListener)
@@ -173,6 +174,11 @@ class RadioPlaybackService : MediaSessionService() {
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // Also covers pauses made by ExoPlayer itself (headphones unplugged, audio focus loss)
+            if (!playWhenReady) cancelPendingPlayback()
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 retryCount = 0
@@ -223,6 +229,11 @@ class RadioPlaybackService : MediaSessionService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // Never resume sound on our own after the user paused; the next play() reconnects
+            if (!exoPlayer.playWhenReady) {
+                RadioStateHolder.updatePlaybackStatus(PlaybackStatus.PAUSED)
+                return
+            }
             attemptAutoRecover()
         }
     }
@@ -230,6 +241,7 @@ class RadioPlaybackService : MediaSessionService() {
     private fun switchStation(station: RadioStation, autoPlay: Boolean) {
         val current = RadioStateHolder.uiState.value.currentStation
         val isSame = current.id == station.id
+        val wasPlaying = exoPlayer.isPlaying
 
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -244,11 +256,18 @@ class RadioPlaybackService : MediaSessionService() {
             serviceScope.launch { refreshMetadataOnce(forceSchedule = false) }
         }
 
+        // Silence the previous station right away so it can't keep playing under the new one's name
+        val loadedMediaId = exoPlayer.currentMediaItem?.mediaId
+        if (loadedMediaId != null && loadedMediaId != mediaIdFor(station)) {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
+
         if (autoPlay) {
             if (!isSame || !exoPlayer.isPlaying) {
                 startFreshLivePlayback(forceRetryReset = true)
             }
-        } else if (!isSame && exoPlayer.isPlaying) {
+        } else if (!isSame && wasPlaying) {
             startFreshLivePlayback(forceRetryReset = true)
         }
     }
@@ -279,7 +298,7 @@ class RadioPlaybackService : MediaSessionService() {
                 forwardingPlayer.updateLiveMetadata(currentMetadata)
 
                 val mediaItem = MediaItem.Builder()
-                    .setMediaId("live_${targetStation.id}")
+                    .setMediaId(mediaIdFor(targetStation))
                     .setUri(streamUrl)
                     .setMimeType(MimeTypes.APPLICATION_M3U8)
                     .setMediaMetadata(currentMetadata)
@@ -289,17 +308,34 @@ class RadioPlaybackService : MediaSessionService() {
                 exoPlayer.prepare()
                 forwardingPlayer.playDirectly()
 
-                refreshMetadataOnce(forceSchedule = false)
+                // Separate job: cancelling a pending connection must not abort the metadata refresh
+                serviceScope.launch { refreshMetadataOnce(forceSchedule = false) }
             }.onFailure {
-                RadioStateHolder.updatePlaybackStatus(
-                    PlaybackStatus.ERROR,
+                attemptAutoRecover(
                     "${targetStation.fullName} 연결에 실패했습니다. 네트워크 상태를 확인하고 다시 시도해 주세요."
                 )
             }
         }
     }
 
-    private fun attemptAutoRecover() {
+    /** Drops any in-flight connection or scheduled reconnect so a pause stays paused. */
+    private fun cancelPendingPlayback() {
+        streamLoadJob?.cancel()
+        streamLoadJob = null
+        retryCount = 0
+        when (RadioStateHolder.uiState.value.playbackStatus) {
+            PlaybackStatus.CONNECTING,
+            PlaybackStatus.BUFFERING,
+            PlaybackStatus.PLAYING -> RadioStateHolder.updatePlaybackStatus(PlaybackStatus.PAUSED)
+            else -> Unit
+        }
+    }
+
+    private fun mediaIdFor(station: RadioStation): String = "live_${station.id}"
+
+    private fun attemptAutoRecover(
+        failureMessage: String = "방송 연결이 끊어졌습니다. 재생 버튼을 눌러 다시 연결해 주세요."
+    ) {
         if (retryCount < MAX_AUTO_RETRIES) {
             retryCount += 1
             val backoffMs = retryCount * 1500L
@@ -311,10 +347,8 @@ class RadioPlaybackService : MediaSessionService() {
             }
         } else {
             retryCount = 0
-            RadioStateHolder.updatePlaybackStatus(
-                PlaybackStatus.ERROR,
-                "방송 연결이 끊어졌습니다. 재생 버튼을 눌러 다시 연결해 주세요."
-            )
+            if (exoPlayer.playbackState != Player.STATE_IDLE) exoPlayer.stop()
+            RadioStateHolder.updatePlaybackStatus(PlaybackStatus.ERROR, failureMessage)
         }
     }
 
@@ -406,7 +440,7 @@ class RadioPlaybackService : MediaSessionService() {
         const val PREFS_NAME = "korea_radio_prefs"
         const val KEY_LAST_STATION_ID = "last_station_id"
 
-        private const val MAX_AUTO_RETRIES = 3
+        private const val MAX_AUTO_RETRIES = 5
         private const val POLL_INTERVAL_PLAYING_MS = 20_000L
         private const val POLL_INTERVAL_IDLE_MS = 45_000L
     }
