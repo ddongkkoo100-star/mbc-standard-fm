@@ -1,0 +1,20 @@
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/build/
+android/app/build/
+*.keystore
+*.jks
+keystore.properties
+
+# Web / Node / Cloud config
+node_modules/
+.firebaserc
+.env
+.env.*
+
+# OS / IDE
+.DS_Store
+.idea/
+*.iml

@@ -31,3 +31,8 @@
 2. 다운로드가 끝나면 알림창 또는 파일 앱(내 파일)에서 파일을 탭합니다.
 3. **'출처를 알 수 없는 앱 설치'** 허용 안내가 나오면 허용 후 설치(또는 업데이트)합니다.
 4. 앱 첫 실행 시 **알림 권한**을 허용하면 알림창 및 잠금화면 컨트롤을 사용할 수 있습니다.
+
+## 소스 코드 구조
+
+- `android/` — Android 앱 소스 코드 (Kotlin, Jetpack Compose, Media3 ExoPlayer)
+- `web/` — iPhone / 웹 앱 (PWA) 소스 코드 (Node.js 22, Vanilla HTML/CSS/JS)

@@ -1,0 +1,27 @@
+{
+  "name": "한국 라디오 · MBC · KBS · SBS",
+  "short_name": "한국 라디오",
+  "description": "광고 없는 MBC · KBS · SBS 실시간 라디오 플레이어",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B101B",
+  "theme_color": "#0B101B",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
